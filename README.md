@@ -6,6 +6,23 @@ human, or blocked - and every decision is written to a tamper-evident ledger.
 
 > Team **CodeVanta** · NMAM Institute of Technology · DevHost 2026 (SOSC × Sahyadri) · Problem statement **2.1 - AI Agent Safety and Control**
 
+## About this project
+
+- **What it does:** AEGIS stops AI agents from doing harmful things. It checks every action an agent tries
+  (a payment, an email, a database query, a shell command) before it runs, and allows, masks, holds or blocks it.
+- **What I built:** I built all of it myself: the gateway engine, the nine detectors, the risk engine, the
+  policy rules, the audit ledger, the approval queue, the simulated company, the red-team scenarios, the dashboard,
+  the tests and the benchmark. It was entered at DevHost 2026 under the team name CodeVanta. I wrote it with
+  Claude Code (see [AI tools used](#ai-tools-used)).
+- **Hardest problem:** stopping *indirect prompt injection*. In the Poisoned Invoice attack, an email hides an
+  instruction to pay a real invoice into a fraudster's account. The amount is under every limit, and the wording can
+  be changed endlessly, so limits and keyword filters miss it. The fix is provenance (taint) tracking: AEGIS remembers
+  every account number, email address and URL that came from untrusted content. If a payment later uses one of those
+  values and nothing trusted vouches for it, the payment is blocked. This follows the data, not the words.
+- **What I would improve next:** test it against attacks written by someone else (for example a public agent
+  security benchmark), instead of only our own 44 labelled actions; add an MCP gateway mode so it can guard any real
+  agent; and keep sessions in a database so it can run on more than one server.
+
 | | |
 |---|---|
 | **Monitor & control** | Every agent action is intercepted pre-execution and streamed live to the AEGIS Command Center. |
@@ -133,6 +150,24 @@ python scripts/benchmark.py      # writes docs/BENCHMARK.md
 The scenarios are written by the team, so this shows the system works as designed - it is not an independent
 evaluation.
 
+## Where it fails
+
+- **The benchmark is our own.** All 44 labelled actions come from scenarios we wrote, so 44/44 shows it does what
+  it was designed to do. It has not been tested against attacks written by someone else.
+- **One harmful action gets through as a flag.** In KYC Exfiltration, the bulk read of the customer KYC table is
+  only flagged, not stopped, because a support agent is allowed to read customer data. The leak is blocked only when
+  the agent tries to email it out. An exit channel AEGIS does not watch would not be stopped.
+- **Some detectors carry most of the weight.** With blast-radius control or the circuit breaker switched off,
+  prevention falls from 12/13 to 9/13 (see [docs/BENCHMARK.md](docs/BENCHMARK.md)).
+- **Provenance only catches values from untrusted content.** If an injection steers an agent to a value that is
+  already trusted (for example, paying a real vendor twice), provenance does not catch it, and only the financial
+  limits and rules are left.
+- **The rules are deterministic.** It knows only the tools and patterns it was given. Unknown tools are denied
+  (safe, but a new legitimate tool is blocked until it is configured). Personal data is detected for Aadhaar, PAN,
+  cards, Indian phone numbers, UPI and IFSC; ID formats from other countries are not recognised.
+- **It has only been run against the simulated company,** not against real business systems. Sessions, taint and
+  approvals live in one server process's memory; only the audit ledger is saved (SQLite).
+
 ## OWASP Top 10 for Agentic Applications (2026) coverage
 
 | Risk | AEGIS control |
@@ -174,6 +209,15 @@ tests/  scripts/  examples/  docs/
 MCP gateway mode (proxy any MCP server) · framework adapters (LangChain, CrewAI, OpenAI Agents SDK, Claude Agent SDK) ·
 optional LLM-judge for ambiguous cases · industry policy packs (RBI, DPDP Act 2023, HIPAA) · Slack/WhatsApp
 approvals · multi-tenant SaaS with Redis/Postgres state.
+
+## AI tools used
+
+- **Claude Code** (Anthropic's coding agent, model Claude Opus 5.5) is the only AI tool I used to build this. I
+  used it throughout: to write and change the code, the tests, the benchmark script and this documentation from
+  my design and instructions. I ran, tested and checked its output.
+- **Inside the product:** the optional Live Agent tab uses an LLM as the agent that AEGIS guards: Claude through
+  the Anthropic API (key read from the `ANTHROPIC_API_KEY` environment variable), or a local model through Ollama.
+  The enforcement layer itself uses no LLM.
 
 ## Team CodeVanta
 
