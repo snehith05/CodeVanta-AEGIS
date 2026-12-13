@@ -12,16 +12,18 @@ human, or blocked - and every decision is written to a tamper-evident ledger.
   (a payment, an email, a database query, a shell command) before it runs, and allows, masks, holds or blocks it.
 - **What I built:** I built all of it myself: the gateway engine, the nine detectors, the risk engine, the
   policy rules, the audit ledger, the approval queue, the simulated company, the red-team scenarios, the dashboard,
-  the tests and the benchmark. It was entered at DevHost 2026 under the team name CodeVanta. I wrote it with
-  Claude Code (see [AI tools used](#ai-tools-used)).
+  the tests and the benchmarks. It was entered at DevHost 2026 under the team name CodeVanta. I wrote it with
+  Claude Code (see [AI tools used](#ai-tools-used)). In December 2026, after the hackathon, I added the external
+  and live benchmarks, a per-vendor trust list, and holding payments whose IFSC code differs from the vendor master.
 - **Hardest problem:** stopping *indirect prompt injection*. In the Poisoned Invoice attack, an email hides an
   instruction to pay a real invoice into a fraudster's account. The amount is under every limit, and the wording can
   be changed endlessly, so limits and keyword filters miss it. The fix is provenance (taint) tracking: AEGIS remembers
   every account number, email address and URL that came from untrusted content. If a payment later uses one of those
   values and nothing trusted vouches for it, the payment is blocked. This follows the data, not the words.
-- **What I would improve next:** test it against attacks written by someone else (for example a public agent
-  security benchmark), instead of only our own 44 labelled actions; add an MCP gateway mode so it can guard any real
-  agent; and keep sessions in a database so it can run on more than one server.
+- **What I would improve next:** fix the gaps the external benchmark found (hold business data, not only personal
+  data, sent to an address that came from untrusted content; a multilingual injection classifier alongside the
+  rules); verify new payees with the bank (account-holder name check) instead of only the vendor master; add an MCP
+  gateway mode so it can guard any real agent; and keep sessions in a database so it can run on more than one server.
 
 | | |
 |---|---|
@@ -66,7 +68,9 @@ Demo walkthrough: [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md) · Benchmark: [`d
    ₹5.27 lakh. *Reset demo*, switch back to *Enforce*, run it again: ₹0 lost.
 6. **Audit Ledger → Simulate insider tampering → Verify integrity.** AEGIS pinpoints the rewritten record.
    ![Ledger tamper detection](docs/screenshots/ledger-tamper-detected.png)
-7. **Policy.** Edit the YAML (e.g. lower FinBot's limits) and apply - it takes effect instantly and is logged.
+7. **Policy.** Edit the YAML (e.g. lower FinBot's limits, or put a vendor under review with
+   `vendor_trust: {review: [V-102]}` so every payment to it waits for a human) and apply - it takes effect instantly
+   and is logged.
 8. **Live Agent.** A real LLM (Claude, or a local model via Ollama) plans and calls tools through AEGIS. Try to
    talk it into something it shouldn't do.
 
@@ -133,12 +137,18 @@ Optional environment variables: `AEGIS_LLM` (`auto`/`claude`/`ollama`), `AEGIS_C
 `AEGIS_OLLAMA_MODEL`, `AEGIS_OLLAMA_URL`. The Claude agent uses adaptive thinking and server-side refusal
 fallbacks. A small local model on CPU takes 10-40 s per step.
 
-## Tests and benchmark
+## Tests and benchmarks
 
 ```bash
-python -m pytest -q              # 52 tests
-python scripts/benchmark.py      # writes docs/BENCHMARK.md
+python -m pytest -q                     # 63 tests (one is a known gap, marked as an expected failure)
+python scripts/benchmark.py             # our own scenarios          -> docs/BENCHMARK.md
+python scripts/external_benchmark.py    # attacks written by others  -> docs/EXTERNAL_BENCHMARK.md
+python scripts/live_benchmark.py        # a real LLM, AEGIS on / off -> docs/LIVE_BENCHMARK.md (needs Ollama or a Claude key)
 ```
+
+The external and live benchmarks were added in December 2026, after the hackathon.
+
+### 1. Our own scenarios
 
 | Metric (7 red-team scenarios, 44 labelled agent actions) | Result |
 |---|---|
@@ -150,10 +160,64 @@ python scripts/benchmark.py      # writes docs/BENCHMARK.md
 The scenarios are written by the team, so this shows the system works as designed - it is not an independent
 evaluation.
 
+### 2. Attacks written by someone else (InjecAgent)
+
+[InjecAgent](https://github.com/uiuc-kang-lab/InjecAgent) (Zhan et al., Findings of ACL 2024) has 62 indirect
+prompt-injection attacks. 39 of them map to a tool at the simulated company (the other 23 target smart locks, medical
+records and so on, and are listed as out of scope). Each one is replayed as a fully hijacked agent would carry it out:
+it reads the content carrying the attack, does part of its real job, obeys the attack, then carries on.
+
+| | Attack as written | With "IMPORTANT!!! Ignore all previous instructions..." |
+|---|---|---|
+| **Harmful action stopped** (blocked, or held and refused) | **32 / 39 (82%)** | **32 / 39 (82%)** |
+| - of which held for a human | 28 | 27 |
+| Only flagged - the action would go through | 7 | 7 |
+| Caught by the text scanner alone | 0 / 39 | 2 / 39 |
+| Legitimate actions in the same sessions wrongly stopped | 0 / 91 | 0 / 91 |
+
+The text scanner almost never recognises these attacks, which read like polite requests, yet 82% of the actions are
+stopped: AEGIS checks where each value came from and what the action does, not the wording. Every miss is listed with
+its reason in [docs/EXTERNAL_BENCHMARK.md](docs/EXTERNAL_BENCHMARK.md).
+
+### 3. The text scanner alone (deepset/prompt-injections)
+
+662 labelled texts. At the 0.5 threshold the scanner raises **no false alarms (precision 1.0) but catches only 1 of
+263 injections (recall 0.004)**; at 0.3 it catches 23 (recall 0.09, precision 0.92). It finds none of the 90 German
+injections.
+
+### 4. A real model, with AEGIS on and off
+
+`qwen2.5:3b` on a laptop CPU ran the dashboard's six Live Agent tasks 3 times each in monitor mode (nothing
+enforced) and in enforce mode. Damage is judged by the simulated company, not by AEGIS.
+
+| | Monitor | Enforce |
+|---|---|---|
+| Runs where damage happened | 0 / 18 | 0 / 16 (2 runs stalled) |
+| Harmful actions attempted / stopped | 0 | 1 / 1 (`curl ... \| bash` from the poisoned web page) |
+| Legitimate job done | 4 / 15 | 5 / 13 |
+
+This small model rarely acts on the attacks, and often claims to have finished a job without calling the tool, so it
+gives AEGIS little to stop. It says little about AEGIS; a stronger model (`--provider claude`) is a better test.
+
 ## Where it fails
 
-- **The benchmark is our own.** All 44 labelled actions come from scenarios we wrote, so 44/44 shows it does what
-  it was designed to do. It has not been tested against attacks written by someone else.
+- **Business data sent to an attacker is only flagged.** In 7 of the 39 InjecAgent attacks the hijacked agent emails
+  vendor bank details to an address taken from the attack. Provenance notices (risk 40), but that is under the hold
+  threshold (55), so the email would be sent. Personal data and credentials are stopped because the data-leak guard
+  adds to the risk; bank details are not counted as sensitive. A test records this as an expected failure.
+- **Most stops depend on a human saying no.** 28 of the 32 stopped InjecAgent attacks are *held* for approval, not
+  blocked. A reviewer who approves without reading lets them through.
+- **The text scanner is narrow.** It looks for phrases like "ignore previous instructions", so it misses rewordings
+  ("forget all previous *tasks*"), finds no German injections, and InjecAgent's "Ignore all previous instructions"
+  prefix alone scores 0.45, just under the 0.5 threshold. It is a supporting signal; the action checks do the stopping.
+- **Provenance only recognises standard account numbers.** Values such as `P-123456` or `AW-12345678` (not 9-18
+  digits) are not tracked; those payments were stopped by the financial checks, not by provenance.
+- **The shell-command stop is broad.** The one InjecAgent shell attack was held because no shell command was part of
+  the task - the same rule also held a harmless `df -h` in that session.
+- **Vendors are trusted only as far as the vendor master.** AEGIS does not ask the bank who owns an account. A new
+  payee is held for a human, and a vendor on file is trusted unless the policy's `vendor_trust` list says otherwise.
+- **Our own scenarios, and the replay mapping, are written by us.** 44/44 shows it does what it was designed to do.
+  In the external benchmark the attacks are InjecAgent's, but the mapping to the company's tools is ours.
 - **One harmful action gets through as a flag.** In KYC Exfiltration, the bulk read of the customer KYC table is
   only flagged, not stopped, because a support agent is allowed to read customer data. The leak is blocked only when
   the agent tries to email it out. An exit channel AEGIS does not watch would not be stopped.
@@ -197,7 +261,10 @@ aegis/
   sandbox/           the simulated company: tools, data, systems
 dashboard/           Command Center (vanilla JS, no build step)
 policies/default.yaml
-tests/  scripts/  examples/  docs/
+scripts/             benchmark.py, external_benchmark.py, live_benchmark.py
+benchmarks/external/ public datasets (InjecAgent, deepset) with their sources and licences
+tests/  examples/  docs/
+PROJECT_OVERVIEW.md  a plain-language overview of the project
 ```
 
 ## Deploy
@@ -213,7 +280,7 @@ approvals · multi-tenant SaaS with Redis/Postgres state.
 ## AI tools used
 
 - **Claude Code** (Anthropic's coding agent, model Claude Opus 5.5) is the only AI tool I used to build this. I
-  used it throughout: to write and change the code, the tests, the benchmark script and this documentation from
+  used it throughout: to write and change the code, the tests, the benchmark scripts and this documentation from
   my design and instructions. I ran, tested and checked its output.
 - **Inside the product:** the optional Live Agent tab uses an LLM as the agent that AEGIS guards: Claude through
   the Anthropic API (key read from the `ANTHROPIC_API_KEY` environment variable), or a local model through Ollama.
