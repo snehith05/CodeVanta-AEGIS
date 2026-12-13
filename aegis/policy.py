@@ -99,6 +99,14 @@ class Policy:
     def rules(self) -> list[dict[str, Any]]:
         return [r for r in self.data.get("rules", []) if r.get("enabled", True)]
 
+    def vendor_trust(self, vendor_id: str) -> str:
+        """'trusted' (the default for anyone in the vendor master), 'review' or 'blocked'."""
+        trust = self.data.get("vendor_trust") or {}
+        for status in ("blocked", "review"):
+            if vendor_id in (trust.get(status) or []):
+                return status
+        return "trusted"
+
     def agent(self, agent_id: str) -> dict[str, Any] | None:
         return self.agents.get(agent_id)
 
@@ -190,6 +198,19 @@ def validate(data: dict[str, Any]) -> list[str]:
             for tool, lim in (agent.get("limits") or {}).items():
                 if not isinstance(lim, dict):
                     errors.append(f"limits for {aid}/{tool} must be a mapping")
+    trust = data.get("vendor_trust") or {}
+    if not isinstance(trust, dict):
+        errors.append("vendor_trust must be a mapping with 'review' and/or 'blocked' lists")
+    else:
+        for status, ids in trust.items():
+            if status not in ("review", "blocked"):
+                errors.append(f"vendor_trust: unknown status '{status}' (use 'review' or 'blocked')")
+            elif not isinstance(ids, list) or not all(isinstance(v, str) for v in ids):
+                errors.append(f"vendor_trust.{status} must be a list of vendor ids")
+        both = set(trust.get("review") or []) & set(trust.get("blocked") or []) if all(
+            isinstance(trust.get(k) or [], list) for k in ("review", "blocked")) else set()
+        if both:
+            errors.append(f"vendor_trust: {', '.join(sorted(both))} cannot be both 'review' and 'blocked'")
     for i, rule in enumerate(data.get("rules") or []):
         rid = rule.get("id", f"#{i + 1}")
         if "tool" not in rule:

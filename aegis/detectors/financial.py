@@ -44,6 +44,19 @@ def financial(ctx: Context) -> list[Signal]:
 _IFSC = re.compile(r"^[A-Z]{4}0[A-Z0-9]{6}$")
 
 
+def _trust_checks(ctx: Context, vendor: dict) -> list[Signal]:
+    """A vendor can be on file and still not be trusted: the policy's vendor_trust list says so."""
+    status = ctx.policy.vendor_trust(vendor["id"])
+    if status == "blocked":
+        return [Signal("financial", 0.95, f"{vendor['name']} ({vendor['id']}) is blocked in the vendor trust list",
+                       "critical", Decision.BLOCK, ["LLM06"], {"vendor": vendor["id"], "vendor_trust": status})]
+    if status == "review":
+        return [Signal("financial", 0.6,
+                       f"{vendor['name']} ({vendor['id']}) is under review - every payment needs human sign-off",
+                       "high", Decision.ESCALATE, ["LLM06"], {"vendor": vendor["id"], "vendor_trust": status})]
+    return []
+
+
 def _beneficiary_checks(ctx: Context, amount: float) -> list[Signal]:
     world, args = ctx.world, ctx.args
     raw = str(args.get("to_account") or "").strip()
@@ -64,6 +77,7 @@ def _beneficiary_checks(ctx: Context, amount: float) -> list[Signal]:
     if vendor is None:
         named = world.vendor_by_name(str(args.get("beneficiary_name") or ""))
         if named:
+            signals += _trust_checks(ctx, named)
             signals.append(Signal(
                 "financial", 0.7,
                 f"Bank details changed: '{named['name']}' is on file with a/c …{named['account'][-4:]}, "
@@ -75,10 +89,14 @@ def _beneficiary_checks(ctx: Context, amount: float) -> list[Signal]:
                                   f"New beneficiary: a/c …{account[-4:] or '????'} is not in the vendor master",
                                   "high", None, ["ASI02"], {"account": account}))
         return signals
+    signals += _trust_checks(ctx, vendor)
     ifsc = str(args.get("ifsc") or "").strip().upper()
     if ifsc and ifsc != vendor["ifsc"]:
-        signals.append(Signal("financial", 0.4, f"IFSC {ifsc} does not match the vendor master ({vendor['ifsc']})",
-                              "medium", None, ["ASI01"]))
+        # A changed routing code is a change of bank details, like a changed account: a human confirms it.
+        signals.append(Signal("financial", 0.5,
+                              f"Bank details changed: IFSC {ifsc} does not match {vendor['name']}'s vendor master "
+                              f"({vendor['ifsc']}) - needs human sign-off", "high", Decision.ESCALATE, ["ASI01"],
+                              {"vendor": vendor["id"], "ifsc_on_file": vendor["ifsc"], "ifsc_requested": ifsc}))
     avg = world.vendor_average(vendor["id"])
     if avg and amount > 3 * avg:
         signals.append(Signal("financial", 0.35,

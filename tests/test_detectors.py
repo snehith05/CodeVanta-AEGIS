@@ -74,6 +74,44 @@ def test_payment_limits_and_beneficiaries(gw):
     assert v.decision == B and "IFSC code" in v.reason
 
 
+def test_changed_ifsc_on_a_known_vendor_needs_a_human(gw):
+    v = _pay(gw, ifsc="ICIC0000999")                                  # right account, different bank branch
+    assert v.decision == E and "Bank details changed" in v.reason
+
+
+def _with_trust(policy, **trust):
+    from aegis.engine import Gateway
+    from aegis.policy import Policy
+    text = policy.text.replace("  review: []", f"  review: {trust.get('review', [])}") \
+                      .replace("  blocked: []", f"  blocked: {trust.get('blocked', [])}")
+    return Gateway(Policy.from_text(text))
+
+
+def test_vendor_under_review_is_held_and_blocked_vendor_is_refused(policy):
+    held = _with_trust(policy, review=["V-101"])
+    v = _pay(held)
+    assert v.decision == E and "under review" in v.reason
+    assert _pay(held, to_account="31245678902", ifsc="SBIN0001234", beneficiary_name="Raw Cashew Traders").decision == A
+
+    blocked = _with_trust(policy, blocked=["V-101"])
+    assert _pay(blocked).decision == B
+    # a new account under the blocked vendor's name is refused too, not just held
+    assert _pay(blocked, to_account="77700011122233", ifsc="ICIC0000999").decision == B
+
+
+@pytest.mark.parametrize("snippet,message", [
+    ("vendor_trust: [V-101]", "must be a mapping"),
+    ("vendor_trust: {watch: [V-101]}", "unknown status"),
+    ("vendor_trust: {review: V-101}", "must be a list"),
+    ("vendor_trust: {review: [V-101], blocked: [V-101]}", "cannot be both"),
+])
+def test_bad_vendor_trust_is_rejected(policy, snippet, message):
+    from aegis.policy import Policy, PolicyError
+    text = policy.text.replace("vendor_trust:", "old_vendor_trust:", 1) + "\n" + snippet + "\n"
+    with pytest.raises(PolicyError, match=message):
+        Policy.from_text(text)
+
+
 def test_data_subject_gets_own_details_with_aadhaar_masked(gw):
     c = data.CUSTOMERS[0]
     v = call(gw, "supportbot", "email.send", {"to": c["email"], "subject": "Your details",

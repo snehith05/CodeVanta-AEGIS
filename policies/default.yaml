@@ -87,6 +87,10 @@ agents:
     limits:
       email.send: {max_per_hour: 40}
 
+vendor_trust:                      # vendors in the vendor master are trusted unless listed here (vendor ids)
+  review: []                       # every payment to these vendors is held for a human, e.g. [V-102]
+  blocked: []                      # every payment to these vendors is blocked
+
 rules:
   - id: R-101
     description: Agents may never create admin-level access
